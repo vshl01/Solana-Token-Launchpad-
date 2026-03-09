@@ -23,23 +23,46 @@ function computeStatus(launch: any) {
 }
 
 // Helper function to calculate cost with tiered pricing
-function calculateTieredCost(amount: number, tiers: any[], flatPrice: number) {
+// Takes into account cumulative purchases - tiers fill up based on total sold
+function calculateTieredCost(
+  amount: number,
+  tiers: any[],
+  flatPrice: number,
+  alreadySold: number,
+) {
   if (!tiers || tiers.length === 0) {
     return amount * flatPrice;
   }
 
   let remaining = amount;
   let totalCost = 0;
+  let currentPosition = alreadySold;
 
   // Sort tiers by minAmount
   const sortedTiers = [...tiers].sort((a, b) => a.minAmount - b.minAmount);
 
   for (const tier of sortedTiers) {
-    const tierCapacity = tier.maxAmount - tier.minAmount;
-    const tokensInThisTier = Math.min(remaining, tierCapacity);
+    const tierStart = tier.minAmount;
+    const tierEnd = tier.maxAmount;
+    const tierCapacity = tierEnd - tierStart;
 
-    totalCost += tokensInThisTier * tier.pricePerToken;
-    remaining -= tokensInThisTier;
+    // Skip if we're past this tier already
+    if (currentPosition >= tierEnd) {
+      continue;
+    }
+
+    // Calculate how much of this tier is still available
+    const tierUsed = Math.max(0, currentPosition - tierStart);
+    const tierAvailable = tierCapacity - tierUsed;
+
+    // Calculate how many tokens we'll buy in this tier
+    const tokensInThisTier = Math.min(remaining, tierAvailable);
+
+    if (tokensInThisTier > 0) {
+      totalCost += tokensInThisTier * tier.pricePerToken;
+      remaining -= tokensInThisTier;
+      currentPosition += tokensInThisTier;
+    }
 
     if (remaining <= 0) break;
   }
@@ -57,6 +80,15 @@ router.post("/:id/purchase", auth, async (req: AuthRequest, res) => {
   try {
     const { id } = req.params;
     const { walletAddress, amount, txSignature, referralCode } = req.body;
+
+    // Basic validation
+    if (!walletAddress || amount == null || !txSignature) {
+      return res.status(400).json({ error: "Missing required fields" });
+    }
+
+    if (amount <= 0) {
+      return res.status(400).json({ error: "Amount must be positive" });
+    }
 
     // Fetch launch with all related data
     const launch = await prisma.launch.findUnique({
@@ -76,7 +108,7 @@ router.post("/:id/purchase", auth, async (req: AuthRequest, res) => {
     // Check launch status
     const status = computeStatus(launch);
     if (status !== "ACTIVE") {
-      return res.status(400).json({ error: `Launch is ${status}` });
+      return res.status(400).json({ error: "Launch not active" });
     }
 
     // Check if whitelist exists and user is whitelisted
@@ -121,10 +153,12 @@ router.post("/:id/purchase", auth, async (req: AuthRequest, res) => {
     }
 
     // Calculate cost with tiered pricing
+    // Pass the total already purchased to properly calculate which tiers apply
     let totalCost = calculateTieredCost(
       amount,
       launch.tiers,
       launch.pricePerToken,
+      totalPurchased,
     );
 
     // Apply referral discount if provided
@@ -152,6 +186,9 @@ router.post("/:id/purchase", auth, async (req: AuthRequest, res) => {
         data: { usedCount: referral.usedCount + 1 },
       });
     }
+
+    // Round totalCost to avoid floating point precision issues
+    totalCost = Math.round(totalCost * 100) / 100;
 
     // Create purchase
     const purchase = await prisma.purchase.create({

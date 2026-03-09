@@ -49,11 +49,11 @@ router.post("/", auth, async (req: AuthRequest, res) => {
     if (
       !name ||
       !symbol ||
-      !totalSupply ||
-      !pricePerToken ||
+      totalSupply == null ||
+      pricePerToken == null ||
       !startsAt ||
       !endsAt ||
-      !maxPerWallet ||
+      maxPerWallet == null ||
       !description
     ) {
       return res.status(400).json({ error: "missing fields" });
@@ -188,9 +188,12 @@ router.put("/:id", auth, async (req: AuthRequest, res) => {
       return res.status(403).json({ error: "Forbidden" });
     }
 
+    // Only allow updating basic fields, not nested relationships
+    const { tiers, vesting, ...updateData } = req.body;
+
     const updated = await prisma.launch.update({
       where: { id },
-      data: req.body,
+      data: updateData,
       include: {
         purchases: true,
         tiers: true,
